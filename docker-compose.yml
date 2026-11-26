@@ -1,0 +1,66 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: office_sim_db
+    environment:
+      POSTGRES_DB: office_sim
+      POSTGRES_USER: sim_user
+      POSTGRES_PASSWORD: sim_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sim_user -d office_sim"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - sim_net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: office_sim_backend
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    ports:
+      - "8000:8000"
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://sim_user:sim_password@db:5432/office_sim
+    volumes:
+      - ./backend:/app
+      - ./data/replays:/app/data/replays
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - sim_net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    container_name: office_sim_frontend
+    command: npm run dev -- --host 0.0.0.0 --port 5173
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_WS_URL: ws://localhost:8000/ws/sim
+      VITE_API_URL: http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+    networks:
+      - sim_net
+
+volumes:
+  pgdata:
+
+networks:
+  sim_net:
+    driver: bridge
