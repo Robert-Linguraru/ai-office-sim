@@ -1,34 +1,50 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as PIXI from "pixi.js";
 import { SimulationTicker } from "../engine/PixiTicker";
-import type { AgentState, WorldManifest } from "../types/sim";
+import type { AgentState, SpeechBubble, WorldManifest } from "../types/sim";
 
 const TILE = 44;
 
 interface Props {
   world: WorldManifest;
   agents: AgentState[];
+  bubbles?: SpeechBubble[];
+  onSelectAgent?: (id: string) => void;
 }
 
 function ledColorForStatus(status: string): number {
   switch (status) {
     case "WORKING":
-      return 0x38bdf8; // Blue
+      return 0x38bdf8;
     case "DONE":
-      return 0x22c55e; // Green
+      return 0x22c55e;
     case "BLOCKED":
-      return 0xef4444; // Red
+      return 0xef4444;
     default:
-      return 0x64748b; // Gray (Idle / Offline)
+      return 0x64748b;
   }
 }
 
-export function OfficeCanvas({ world, agents }: Props) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Props) {
+  const outerRef = useRef<HTMLDivElement | null>(null);
+  const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const targetsRef = useRef<Record<string, AgentState>>({});
+  const bubblesRef = useRef<Record<string, SpeechBubble>>({});
+  const onSelectRef = useRef<((id: string) => void) | undefined>(onSelectAgent);
+  const appRef = useRef<PIXI.Application | null>(null);
   const viewportRef = useRef<PIXI.Container | null>(null);
+  const manualZoomRef = useRef<number | null>(null);
+  const panOffsetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
   const [hoveredInfo, setHoveredInfo] = useState<string | null>(null);
   const [zoomPct, setZoomPct] = useState<number>(100);
+
+  const worldWidth = world.cols * TILE;
+  const worldHeight = world.rows * TILE;
+
+  useEffect(() => {
+    onSelectRef.current = onSelectAgent;
+  }, [onSelectAgent]);
 
   useEffect(() => {
     const map: Record<string, AgentState> = {};
@@ -36,25 +52,65 @@ export function OfficeCanvas({ world, agents }: Props) {
     targetsRef.current = map;
   }, [agents]);
 
-  const applyZoom = (nextScale: number) => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    const clamped = Math.max(0.65, Math.min(1.8, nextScale));
-    vp.scale.set(clamped);
-    setZoomPct(Math.round(clamped * 100));
+  useEffect(() => {
+    const map: Record<string, SpeechBubble> = {};
+    for (const b of bubbles) map[b.agent_id] = b;
+    bubblesRef.current = map;
+  }, [bubbles]);
+
+  const fitViewportToContainer = useCallback(
+    (overrideZoom?: number | null) => {
+      const outer = outerRef.current;
+      const app = appRef.current;
+      const viewport = viewportRef.current;
+      if (!outer || !app || !viewport) return;
+
+      const rect = outer.getBoundingClientRect();
+      const availW = Math.max(240, Math.floor(rect.width));
+      const availH = Math.max(200, Math.floor(rect.height));
+
+      app.renderer.resize(availW, availH);
+
+      const fitScale = Math.min(availW / worldWidth, availH / worldHeight);
+      const scale = overrideZoom != null ? Math.max(0.25, Math.min(2.5, overrideZoom)) : fitScale;
+
+      viewport.scale.set(scale);
+      const scaledW = worldWidth * scale;
+      const scaledH = worldHeight * scale;
+
+      viewport.x = (availW - scaledW) / 2 + panOffsetRef.current.x;
+      viewport.y = (availH - scaledH) / 2 + panOffsetRef.current.y;
+
+      setZoomPct(Math.round((scale / fitScale) * 100));
+    },
+    [worldWidth, worldHeight]
+  );
+
+  const applyZoom = (delta: number) => {
+    const outer = outerRef.current;
+    const viewport = viewportRef.current;
+    if (!outer || !viewport) return;
+    const rect = outer.getBoundingClientRect();
+    const fitScale = Math.min(
+      Math.max(240, rect.width) / worldWidth,
+      Math.max(200, rect.height) / worldHeight
+    );
+    const current = manualZoomRef.current ?? viewport.scale.x;
+    const next = Math.max(fitScale * 0.5, Math.min(fitScale * 2.5, current + delta));
+    manualZoomRef.current = next;
+    fitViewportToContainer(next);
   };
 
   const resetView = () => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    vp.scale.set(1);
-    vp.position.set(0, 0);
-    setZoomPct(100);
+    manualZoomRef.current = null;
+    panOffsetRef.current = { x: 0, y: 0 };
+    fitViewportToContainer(null);
   };
 
   useEffect(() => {
-    const host = containerRef.current;
-    if (!host) return;
+    const host = canvasHostRef.current;
+    const outer = outerRef.current;
+    if (!host || !outer) return;
 
     let cancelled = false;
     let initialized = false;
@@ -67,45 +123,56 @@ export function OfficeCanvas({ world, agents }: Props) {
       {
         root: PIXI.Container;
         body: PIXI.Container;
-        badgeBg: PIXI.Graphics;
         badgeText: PIXI.Text;
+        bubbleBox: PIXI.Container;
+        bubbleBg: PIXI.Graphics;
+        bubbleText: PIXI.Text;
       }
     > = {};
 
     (async () => {
+      const rect = outer.getBoundingClientRect();
       await app.init({
-        width: world.cols * TILE,
-        height: world.rows * TILE,
+        width: Math.max(240, Math.floor(rect.width || worldWidth)),
+        height: Math.max(200, Math.floor(rect.height || worldHeight)),
         backgroundColor: 0x0f172a,
         antialias: true,
+        resolution: window.devicePixelRatio || 1,
+        autoDensity: true,
       });
 
       initialized = true;
+      appRef.current = app;
 
-      if (cancelled || !containerRef.current) {
+      if (cancelled || !canvasHostRef.current) {
         app.destroy(true, { children: true });
         return;
       }
 
-      containerRef.current.innerHTML = "";
-      containerRef.current.appendChild(app.canvas);
+      canvasHostRef.current.innerHTML = "";
+      canvasHostRef.current.appendChild(app.canvas);
 
       const viewport = new PIXI.Container();
       viewport.eventMode = "static";
       app.stage.addChild(viewport);
       viewportRef.current = viewport;
 
-      // Pan support via pointer drag on viewport
       let dragging = false;
-      let dragStart = { x: 0, y: 0 };
+      let dragOrigin = { x: 0, y: 0 };
       viewport.on("pointerdown", (e) => {
         dragging = true;
-        dragStart = { x: e.global.x - viewport.x, y: e.global.y - viewport.y };
+        dragOrigin = {
+          x: e.global.x - panOffsetRef.current.x,
+          y: e.global.y - panOffsetRef.current.y,
+        };
       });
       viewport.on("pointermove", (e) => {
         if (!dragging) return;
-        viewport.x = e.global.x - dragStart.x;
-        viewport.y = e.global.y - dragStart.y;
+        panOffsetRef.current = {
+          x: e.global.x - dragOrigin.x,
+          y: e.global.y - dragOrigin.y,
+        };
+        fitViewportToContainer(manualZoomRef.current);
       });
       viewport.on("pointerup", () => {
         dragging = false;
@@ -142,6 +209,26 @@ export function OfficeCanvas({ world, agents }: Props) {
           .stroke({ width: 2, color: z.color });
         viewport.addChild(g);
 
+        const props = new PIXI.Graphics();
+        if (z.id === "planning_room") {
+          props.roundRect(zx + 36, zy + 42, zw - 72, 42, 8).fill({ color: 0x94a3b8, alpha: 0.45 });
+        } else if (z.id === "qa_bench") {
+          props.roundRect(zx + 42, zy + 46, 54, 34, 4).fill(0x1e293b);
+          props.roundRect(zx + 112, zy + 46, 54, 34, 4).fill(0x1e293b);
+          props.circle(zx + 69, zy + 63, 5).fill(0x34d399);
+          props.circle(zx + 139, zy + 63, 5).fill(0x34d399);
+        } else if (z.id === "coffee_lounge") {
+          props.circle(zx + 65, zy + 68, 16).fill({ color: 0xd97706, alpha: 0.35 });
+          props.roundRect(zx + 115, zy + 48, 36, 36, 6).fill(0x78350f);
+          props.circle(zx + 133, zy + 66, 6).fill(0xfbbf24);
+        } else if (z.id === "release_terminal") {
+          props.roundRect(zx + 55, zy + 40, 120, 52, 6).fill(0x1e293b);
+          props.circle(zx + 76, zy + 58, 4).fill(0x38bdf8);
+          props.circle(zx + 92, zy + 58, 4).fill(0x34d399);
+          props.circle(zx + 108, zy + 58, 4).fill(0xf472b6);
+        }
+        viewport.addChild(props);
+
         const label = new PIXI.Text({
           text: z.name,
           style: { fontSize: 11, fontWeight: "700", fill: 0x0f172a },
@@ -151,7 +238,7 @@ export function OfficeCanvas({ world, agents }: Props) {
         viewport.addChild(label);
       }
 
-      // 3. 10 Assigned Desks + Status LED Monitors + Hover Tooltips
+      // 3. 10 Assigned Desks + Monitors + Hover Tooltips
       for (const a of world.agents) {
         const [dx, dy] = a.desk_pos;
         const [sx, sy] = a.seat_pos;
@@ -192,18 +279,19 @@ export function OfficeCanvas({ world, agents }: Props) {
           setHoveredInfo(`${a.desk_id} • ${a.name} | Role: ${a.role_label || a.role} | Task: ${taskTitle}`);
         });
         hitArea.on("pointerout", () => setHoveredInfo(null));
+        hitArea.on("pointertap", () => onSelectRef.current?.(a.id));
         viewport.addChild(hitArea);
       }
 
-      // 4. Role-Coded Agent Sprites + Overhead Status Badges
+      // 4. Role-Coded Agent Sprites + Status Badges + Speech Bubbles
+      const bubbleLayer = new PIXI.Container();
+
       for (const a of world.agents) {
         const root = new PIXI.Container();
         const body = new PIXI.Container();
 
         const circle = new PIXI.Graphics();
-        circle.circle(0, 0, 13)
-          .fill(0x1e293b)
-          .stroke({ width: 3, color: a.color });
+        circle.circle(0, 0, 13).fill(0x1e293b).stroke({ width: 3, color: a.color });
         body.addChild(circle);
 
         const inner = new PIXI.Graphics();
@@ -234,15 +322,38 @@ export function OfficeCanvas({ world, agents }: Props) {
           setHoveredInfo(`${a.name} | Role: ${a.role_label || a.role} | Task: ${taskTitle}`);
         });
         root.on("pointerout", () => setHoveredInfo(null));
+        root.on("pointertap", () => onSelectRef.current?.(a.id));
 
         viewport.addChild(root);
-        spriteNodes[a.id] = { root, body, badgeBg, badgeText };
+
+        const bubbleBox = new PIXI.Container();
+        bubbleBox.visible = false;
+        const bubbleBg = new PIXI.Graphics();
+        const bubbleText = new PIXI.Text({
+          text: "",
+          style: { fontSize: 9.5, fontWeight: "600", fill: 0x0f172a },
+        });
+        bubbleText.anchor.set(0.5);
+        bubbleBox.addChild(bubbleBg);
+        bubbleBox.addChild(bubbleText);
+        bubbleLayer.addChild(bubbleBox);
+
+        spriteNodes[a.id] = { root, body, badgeText, bubbleBox, bubbleBg, bubbleText };
       }
+
+      viewport.addChild(bubbleLayer);
+      fitViewportToContainer(null);
+
+      const resizeObserver = new ResizeObserver(() => {
+        fitViewportToContainer(manualZoomRef.current);
+      });
+      resizeObserver.observe(outer);
 
       // 5. 60 FPS Linear Interpolation & Animation Ticker
       app.ticker.add((ticker) => {
         const phase = tickerEngine.advance(ticker.deltaTime);
         const targets = targetsRef.current;
+        const activeBubbles = bubblesRef.current;
 
         for (const [id, node] of Object.entries(spriteNodes)) {
           const t = targets[id];
@@ -274,53 +385,77 @@ export function OfficeCanvas({ world, agents }: Props) {
           if (led) {
             led.tint = ledColorForStatus(status);
           }
+
+          const bubble = activeBubbles[id];
+          if (bubble && bubble.text) {
+            node.bubbleBox.visible = true;
+            node.bubbleText.text = bubble.is_thought ? `💭 ${bubble.text}` : bubble.text;
+            const padX = 12;
+            const w = Math.max(60, node.bubbleText.width + padX);
+            const h = 18;
+            node.bubbleBg.clear();
+            node.bubbleBg
+              .roundRect(-w / 2, -h / 2, w, h, 6)
+              .fill(bubble.is_thought ? 0xe0f2fe : 0xfef9c3)
+              .stroke({ width: 1.5, color: 0x0f172a });
+            node.bubbleBox.x = Math.max(w / 2 + 6, Math.min(worldWidth - w / 2 - 6, node.root.x));
+            node.bubbleBox.y = Math.max(16, node.root.y - 38);
+          } else {
+            node.bubbleBox.visible = false;
+          }
         }
       });
+
+      return () => {
+        resizeObserver.disconnect();
+      };
     })();
 
     return () => {
       cancelled = true;
+      appRef.current = null;
+      viewportRef.current = null;
       if (initialized) {
         try {
           app.destroy(true, { children: true });
         } catch {
-          // Ignore teardown errors during StrictMode remount
+          // Ignore teardown errors during React StrictMode remount
         }
       }
     };
-  }, [world]);
+  }, [world, fitViewportToContainer, worldWidth, worldHeight]);
 
   return (
     <div
-      className="relative inline-block rounded-xl overflow-hidden shadow-2xl border border-slate-700"
+      ref={outerRef}
+      className="relative w-full h-full rounded-xl overflow-hidden shadow-2xl border border-slate-700 bg-slate-950"
       onWheel={(e) => {
         e.preventDefault();
-        const currentScale = viewportRef.current?.scale.x ?? 1;
-        applyZoom(currentScale + (e.deltaY < 0 ? 0.1 : -0.1));
+        applyZoom(e.deltaY < 0 ? 0.12 : -0.12);
       }}
     >
-      <div ref={containerRef} className="cursor-grab active:cursor-grabbing" />
+      <div ref={canvasHostRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
       <div className="absolute top-3 right-3 flex items-center gap-1.5 bg-slate-900/90 px-2 py-1 rounded-md border border-slate-700 text-xs">
         <button
           type="button"
-          onClick={() => applyZoom((viewportRef.current?.scale.x ?? 1) - 0.15)}
-          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+          onClick={() => applyZoom(-0.15)}
+          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
         >
           -
         </button>
-        <span className="font-mono text-slate-300 w-11 text-center">{zoomPct}%</span>
+        <span className="font-mono text-slate-300 w-12 text-center">{zoomPct}%</span>
         <button
           type="button"
-          onClick={() => applyZoom((viewportRef.current?.scale.x ?? 1) + 0.15)}
-          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+          onClick={() => applyZoom(0.15)}
+          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
         >
           +
         </button>
         <button
           type="button"
           onClick={resetView}
-          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
         >
           Reset
         </button>

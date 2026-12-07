@@ -17,7 +17,29 @@ export interface AgentState {
   y: number;
   status: "IDLE" | "WALKING" | "WORKING" | "BLOCKED" | string;
   color: string;
-  current_task?: string;
+  current_task_id?: string | null;
+  current_task?: string | null;
+  history?: string[];
+}
+
+export interface TaskNode {
+  id: string;
+  title: string;
+  description: string;
+  required_role: string;
+  estimated_ticks: number;
+  progress_ticks: number;
+  depends_on: string[];
+  status: "TODO" | "ASSIGNED" | "IN_PROGRESS" | "IN_REVIEW" | "DONE" | "BLOCKED";
+  assigned_agent_id?: string | null;
+  target_zone?: string | null;
+}
+
+export interface SpeechBubble {
+  agent_id: string;
+  text: string;
+  duration_ticks: number;
+  is_thought: boolean;
 }
 
 export interface WorldManifest {

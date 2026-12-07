@@ -19,25 +19,28 @@ services:
       - sim_net
 
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: office_sim_backend
-    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-    ports:
-      - "8000:8000"
-    env_file:
-      - ./backend/.env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://sim_user:sim_password@db:5432/office_sim
-    volumes:
-      - ./backend:/app
-      - ./data/replays:/app/data/replays
-    depends_on:
-      db:
-        condition: service_healthy
-    networks:
-      - sim_net
+      build:
+        context: ./backend
+        dockerfile: Dockerfile
+      container_name: office_sim_backend
+      command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+      ports:
+        - "8000:8000"
+      env_file:
+        - ./backend/.env
+      environment:
+        DATABASE_URL: postgresql+asyncpg://sim_user:sim_password@db:5432/office_sim
+        LLM_MODE: ${LLM_MODE:-mock}
+        LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+        OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      volumes:
+        - ./backend:/app
+        - ./data/replays:/app/data/replays
+      depends_on:
+        db:
+          condition: service_healthy
+      networks:
+        - sim_net
 
   frontend:
     build:
