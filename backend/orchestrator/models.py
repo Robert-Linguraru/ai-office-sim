@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -18,8 +18,14 @@ class TaskStatus(str, Enum):
     ASSIGNED = "ASSIGNED"
     IN_PROGRESS = "IN_PROGRESS"
     IN_REVIEW = "IN_REVIEW"
+    RELEASING = "RELEASING"
     DONE = "DONE"
     BLOCKED = "BLOCKED"
+
+
+class OrchestrationMode(str, Enum):
+    CENTRALIZED = "CENTRALIZED"
+    PEER_AUCTION = "PEER_AUCTION"
 
 
 class TaskNode(BaseModel):
@@ -33,6 +39,19 @@ class TaskNode(BaseModel):
     status: TaskStatus = TaskStatus.TODO
     assigned_agent_id: Optional[str] = None
     target_zone: Optional[str] = None
+    reviewer_agent_id: Optional[str] = None
+    deployment_agent_id: Optional[str] = None
+    review_ticks: int = 0
+    deployment_ticks: int = 0
+    revision: int = 0
+    rejection_count: int = 0
+    review_outcome: Optional[Literal["APPROVED", "REJECTED"]] = None
+    assignment_mode: Optional[OrchestrationMode] = None
+    assignment_reason: Optional[str] = None
+    bid_score: Optional[float] = None
+    bid_distance: Optional[float] = None
+    bid_queue_wait_ticks: Optional[int] = None
+    priority: int = 0
 
 
 class SpeechBubble(BaseModel):
@@ -56,3 +75,6 @@ class SimulationSnapshot(BaseModel):
     system_status: str
     speed_multiplier: int = 1
     goal_prompt: str = ""
+    zones: List[dict] = Field(default_factory=list)
+    orchestration_mode: OrchestrationMode = OrchestrationMode.CENTRALIZED
+    system_events: List[str] = Field(default_factory=list)

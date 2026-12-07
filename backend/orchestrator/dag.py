@@ -6,7 +6,8 @@ VALID_TRANSITIONS = {
     TaskStatus.TODO: {TaskStatus.ASSIGNED, TaskStatus.BLOCKED},
     TaskStatus.ASSIGNED: {TaskStatus.IN_PROGRESS, TaskStatus.TODO, TaskStatus.BLOCKED},
     TaskStatus.IN_PROGRESS: {TaskStatus.IN_REVIEW, TaskStatus.DONE, TaskStatus.BLOCKED, TaskStatus.TODO},
-    TaskStatus.IN_REVIEW: {TaskStatus.DONE, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED},
+    TaskStatus.IN_REVIEW: {TaskStatus.RELEASING, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED, TaskStatus.TODO},
+    TaskStatus.RELEASING: {TaskStatus.DONE, TaskStatus.BLOCKED, TaskStatus.TODO},
     TaskStatus.BLOCKED: {TaskStatus.TODO, TaskStatus.ASSIGNED, TaskStatus.IN_PROGRESS},
     TaskStatus.DONE: set(),
 }
@@ -40,6 +41,41 @@ class TaskDAGManager:
 
         self.graph = g
         self.tasks = task_map
+
+    def add_task(self, task: TaskNode) -> None:
+        if task.id in self.tasks:
+            raise ValueError(f"Task {task.id} already exists")
+        missing_dependencies = [dep for dep in task.depends_on if dep not in self.tasks]
+        if missing_dependencies:
+            raise ValueError(f"Task {task.id} has unknown dependencies: {missing_dependencies}")
+
+        self.graph.add_node(task.id)
+        for dependency in task.depends_on:
+            self.graph.add_edge(dependency, task.id)
+        if not nx.is_directed_acyclic_graph(self.graph):
+            self.graph.remove_node(task.id)
+            raise ValueError(f"Adding task {task.id} would create a dependency cycle")
+        self.tasks[task.id] = task
+
+    def requeue(self, task_id: str) -> bool:
+        task = self.tasks.get(task_id)
+        if task is None or task.status in (TaskStatus.DONE, TaskStatus.BLOCKED):
+            return False
+        if task.status != TaskStatus.TODO and not self.transition(task_id, TaskStatus.TODO):
+            return False
+
+        task.assigned_agent_id = None
+        task.reviewer_agent_id = None
+        task.deployment_agent_id = None
+        task.progress_ticks = 0
+        task.review_ticks = 0
+        task.deployment_ticks = 0
+        task.assignment_mode = None
+        task.assignment_reason = None
+        task.bid_score = None
+        task.bid_distance = None
+        task.bid_queue_wait_ticks = None
+        return True
 
     def get_ready_tasks(self) -> List[TaskNode]:
         ready: List[TaskNode] = []

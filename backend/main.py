@@ -33,6 +33,7 @@ async def health_check():
         "tick_rate_hz": 20,
         "system_status": ENGINE.system_status,
         "speed_multiplier": ENGINE.speed_multiplier,
+        "orchestration_mode": ENGINE.orchestration_mode.value,
     }
 
 
@@ -64,6 +65,19 @@ async def simulation_websocket(websocket: WebSocket):
                     speed = int(payload.get("speed", 1))
                     if speed in (1, 2, 4):
                         ENGINE.speed_multiplier = speed
+                elif cmd == "SET_MODE":
+                    mode = payload.get("mode")
+                    if mode in ("CENTRALIZED", "PEER_AUCTION"):
+                        ENGINE.set_orchestration_mode(mode)
+                elif cmd == "INJECT_URGENT_HOTFIX":
+                    ENGINE.inject_urgent_hotfix()
+                elif cmd == "SET_AGENT_OFFLINE":
+                    agent_id = payload.get("agent_id")
+                    offline = payload.get("offline")
+                    if isinstance(agent_id, str) and isinstance(offline, bool):
+                        ENGINE.set_agent_offline(agent_id, offline)
+                elif cmd == "FORCE_QA_REJECTION":
+                    ENGINE.force_qa_rejection()
                 elif cmd == "RESET":
                     ENGINE.reset()
         except (WebSocketDisconnect, json.JSONDecodeError):
