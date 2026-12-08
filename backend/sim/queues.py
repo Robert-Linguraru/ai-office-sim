@@ -32,6 +32,8 @@ class ZoneQueueManager:
         self._waiting: Dict[str, List[_QueueEntry]] = {zone_id: [] for zone_id in SHARED_ZONES}
         self._agent_zones: Dict[str, str] = {}
         self._total_wait_ticks: Dict[str, int] = {}
+        self._zone_wait_ticks: Dict[str, int] = {zone_id: 0 for zone_id in SHARED_ZONES}
+        self._queue_visits: Dict[str, int] = {zone_id: 0 for zone_id in SHARED_ZONES}
 
         reserved_seats = {tuple(agent["seat_pos"]) for agent in AGENT_ROSTER}
         for zone_id, zone in SHARED_ZONES.items():
@@ -72,6 +74,7 @@ class ZoneQueueManager:
         self._agent_zones[agent_id] = zone_id
         self._total_wait_ticks.setdefault(agent_id, 0)
         self._waiting[zone_id].append(_QueueEntry(agent_id))
+        self._queue_visits[zone_id] += 1
 
     def release(self, agent_id: str) -> None:
         zone_id = self._agent_zones.pop(agent_id, None)
@@ -85,6 +88,7 @@ class ZoneQueueManager:
             for entry in queue:
                 entry.wait_ticks += 1
                 self._total_wait_ticks[entry.agent_id] = self._total_wait_ticks.get(entry.agent_id, 0) + 1
+                self._zone_wait_ticks[zone_id] += 1
 
             capacity = int(self._zones[zone_id]["capacity"])
             while queue and len(self._occupants[zone_id]) < capacity:
@@ -130,6 +134,15 @@ class ZoneQueueManager:
 
     def wait_ticks(self, agent_id: str) -> int:
         return self._total_wait_ticks.get(agent_id, 0)
+
+    def telemetry_metrics(self) -> Dict[str, dict]:
+        return {
+            zone_id: {
+                "total_wait_ticks": self._zone_wait_ticks[zone_id],
+                "queue_visits": self._queue_visits[zone_id],
+            }
+            for zone_id in self._zones
+        }
 
     def snapshot(self) -> List[dict]:
         result: List[dict] = []

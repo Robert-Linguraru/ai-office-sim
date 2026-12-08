@@ -33,6 +33,8 @@ services:
         LLM_MODE: ${LLM_MODE:-mock}
         LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
         OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+        TELEMETRY_DIR: /app/data/replays/telemetry
+        REPLAY_DIR: /app/data/replays
       volumes:
         - ./backend:/app
         - ./data/replays:/app/data/replays

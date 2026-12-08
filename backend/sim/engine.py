@@ -2,12 +2,14 @@ import time
 from typing import Dict, List, Optional, Tuple
 from orchestrator.dag import TaskDAGManager
 from orchestrator.decomposer import decompose_goal
+from orchestrator.mock_llm import get_preset_scenario
 from orchestrator.auction import PeerAuctionEngine
 from orchestrator.hierarchical import HierarchicalRouter
 from orchestrator.models import AgentRole, OrchestrationMode, SpeechBubble, TaskNode, TaskStatus
 from sim.grid import AGENT_ROSTER, build_office_grid
 from sim.pathfinding import find_path
 from sim.queues import ZoneAssignment, ZoneQueueManager
+from telemetry.tracker import TelemetryTracker
 
 Coord = Tuple[int, int]
 REVIEW_DURATION_TICKS = 20
@@ -91,6 +93,8 @@ class SimulationEngine:
         self.system_events: List[str] = []
         self.pending_qa_rejections: int = 0
         self._hotfix_sequence: int = 0
+        self.telemetry = TelemetryTracker()
+        self.replay_engine = None
 
     def emit_bubble(self, agent_id: str, text: str, duration: int = 55, is_thought: bool = False) -> None:
         self.bubbles = [b for b in self.bubbles if b.agent_id != agent_id]
@@ -104,22 +108,53 @@ class SimulationEngine:
         self.system_events.append(f"[{category}] [T{self.tick}] {text}")
         self.system_events = self.system_events[-30:]
 
-    async def inject_goal(self, prompt: str) -> None:
+    async def inject_goal(
+        self,
+        prompt: str,
+        preset_id: Optional[str] = None,
+        replay_id: Optional[str] = None,
+        is_golden: bool = False,
+        replay_title: Optional[str] = None,
+    ) -> None:
         self.reset()
         self.goal_prompt = prompt.strip() or "Build Real-Time Multi-Agent Dashboard"
+        self.telemetry.start_run(
+            self.goal_prompt,
+            self.orchestration_mode,
+            self.agents.keys(),
+            self.zone_queues.telemetry_metrics(),
+        )
         self.system_status = "RUNNING"
 
         pm = self.agents["agent_pm"]
         self._request_zone(pm, "planning_room")
         self.emit_bubble("agent_pm", "Decomposing goal into task DAG...", duration=65, is_thought=True)
 
-        decomp = await decompose_goal(self.goal_prompt)
+        decomp = await decompose_goal(self.goal_prompt, preset_id=preset_id)
+        self.telemetry.record_llm_usage(decomp.llm_usage)
         self.dag.load_tasks(decomp.tasks)
         self._release_zone(pm)
         self._route_to(pm, pm.seat_pos)
         self.emit_bubble("agent_pm", f"Created {len(decomp.tasks)} tasks. Assigning team!", duration=65)
+        if self.replay_engine is not None:
+            preset = get_preset_scenario(preset_id) if preset_id else None
+            title = replay_title or (
+                f"Golden Run: {preset['label']}"
+                if is_golden and preset
+                else self.goal_prompt
+            )
+            self.replay_engine.begin_recording(
+                replay_id,
+                title,
+                self.goal_prompt,
+                is_golden=is_golden,
+                preset_id=preset_id,
+            )
 
     def reset(self) -> None:
+        if self.replay_engine is not None:
+            self.replay_engine.abort_recording()
+        self.telemetry.discard_current_run()
         self.agents = {a["id"]: OfficeAgent(a) for a in AGENT_ROSTER}
         self.dag = TaskDAGManager()
         self.bubbles = []
@@ -215,6 +250,13 @@ class SimulationEngine:
         return True
 
     def inject_urgent_hotfix(self) -> TaskNode:
+        if self.telemetry.current_snapshot() is None:
+            self.telemetry.start_run(
+                "Urgent production hotfix",
+                self.orchestration_mode,
+                self.agents.keys(),
+                self.zone_queues.telemetry_metrics(),
+            )
         self._hotfix_sequence += 1
         task_id = f"HOTFIX-{self._hotfix_sequence:04d}"
         while task_id in self.dag.tasks:
@@ -339,6 +381,7 @@ class SimulationEngine:
             task.bid_score = decision.bid_score
             task.bid_distance = decision.bid_distance
             task.bid_queue_wait_ticks = decision.bid_queue_wait_ticks
+            self.telemetry.record_assignment(task.id, decision.mode)
             agent.current_task_id = task.id
             agent.current_task_title = f"{task.id}: {task.title}"
             agent.task_assignment_kind = "builder"
@@ -420,6 +463,7 @@ class SimulationEngine:
 
         builder = self.agents.get(task.assigned_agent_id or "")
         if outcome == "REJECTED":
+            self.telemetry.record_context_reassignment(self.orchestration_mode)
             task.reviewer_agent_id = None
             self.dag.transition(task.id, TaskStatus.IN_PROGRESS)
             task.progress_ticks = 0
@@ -567,6 +611,18 @@ class SimulationEngine:
             for agent in self.agents.values():
                 self._step_agent(agent)
 
+            self.telemetry.record_tick(
+                mode=self.orchestration_mode,
+                speed_multiplier=self.speed_multiplier,
+                active_agent_ids=(
+                    agent.id
+                    for agent in self.agents.values()
+                    if agent.status in ("WORKING", "WALKING", "QUEUED")
+                    and not agent.is_offline
+                ),
+                queue_metrics=self.zone_queues.telemetry_metrics(),
+            )
+
             next_bubbles: List[SpeechBubble] = []
             for bubble in self.bubbles:
                 bubble.duration_ticks -= 1
@@ -580,7 +636,14 @@ class SimulationEngine:
             )
             if self.dag.all_done() and agents_returned:
                 self.system_status = "COMPLETED"
+                self.telemetry.complete_run()
                 self.emit_bubble("agent_pm", "All DAG tasks shipped! Goal complete.", duration=120)
+            if self.replay_engine is not None:
+                self.replay_engine.record_snapshot(self.snapshot())
+                if self.system_status == "COMPLETED":
+                    self.replay_engine.complete_recording()
+            if self.system_status == "COMPLETED":
+                break
                 break
 
     def snapshot(self) -> dict:
@@ -593,6 +656,7 @@ class SimulationEngine:
             "goal_prompt": self.goal_prompt,
             "orchestration_mode": self.orchestration_mode.value,
             "system_events": self.system_events[-12:],
+            "telemetry": self.telemetry.current_snapshot(),
             "agents": [agent.to_dict() for agent in self.agents.values()],
             "tasks": [task.model_dump() for task in self.dag.all_tasks()],
             "active_bubbles": [bubble.model_dump() for bubble in self.bubbles],

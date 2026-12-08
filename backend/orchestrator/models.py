@@ -1,6 +1,6 @@
 from enum import Enum
 from typing import Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 
 class AgentRole(str, Enum):
@@ -64,6 +64,25 @@ class SpeechBubble(BaseModel):
 class GoalDecompositionResponse(BaseModel):
     goal_summary: str
     tasks: List[TaskNode]
+    _llm_usage: "LLMUsage" = PrivateAttr(default_factory=lambda: LLMUsage())
+
+    @property
+    def llm_usage(self) -> "LLMUsage":
+        return self._llm_usage
+
+    def set_llm_usage(self, usage: "LLMUsage") -> None:
+        self._llm_usage = usage
+
+
+class LLMUsage(BaseModel):
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    latency_seconds: float = 0.0
+    cost_usd: float = 0.0
+    tokens_estimated: bool = True
+    latency_estimated: bool = True
+    cost_estimated: bool = True
 
 
 class SimulationSnapshot(BaseModel):

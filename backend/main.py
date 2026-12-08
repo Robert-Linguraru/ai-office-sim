@@ -1,9 +1,13 @@
 import asyncio
 import json
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import logging
+from typing import Optional
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from sim.engine import SimulationEngine
 from sim.grid import export_tilemap_json, get_world_manifest
+from orchestrator.mock_llm import get_preset_scenario, list_preset_scenarios
+from replay.engine import ReplayEngine
 
 app = FastAPI(title="2D Multi-Agent Office Simulation API")
 
@@ -16,14 +20,27 @@ app.add_middleware(
 )
 
 ENGINE = SimulationEngine()
+REPLAY_ENGINE = ReplayEngine()
+ENGINE.replay_engine = REPLAY_ENGINE
+logger = logging.getLogger(__name__)
+GOLDEN_REPLAY_TASK: Optional[asyncio.Task[None]] = None
+
+
+async def _prepare_golden_replays():
+    try:
+        await REPLAY_ENGINE.ensure_golden_replays(list_preset_scenarios())
+    except Exception:
+        logger.exception("Could not prepare golden benchmark replays")
 
 
 @app.on_event("startup")
 async def on_startup():
+    global GOLDEN_REPLAY_TASK
     try:
         export_tilemap_json("/app/data/tilemap.json")
     except OSError:
         pass
+    GOLDEN_REPLAY_TASK = asyncio.create_task(_prepare_golden_replays())
 
 
 @app.get("/health")
@@ -42,6 +59,31 @@ async def world_manifest():
     return get_world_manifest()
 
 
+@app.get("/api/telemetry")
+async def telemetry_snapshot():
+    return ENGINE.telemetry.snapshot()
+
+
+@app.get("/api/presets")
+async def preset_scenarios():
+    return list_preset_scenarios()
+
+
+@app.get("/api/replays")
+async def list_replays():
+    return REPLAY_ENGINE.list_replays()
+
+
+@app.get("/api/replays/{replay_id}")
+async def load_replay(replay_id: str):
+    try:
+        return REPLAY_ENGINE.load_replay(replay_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.websocket("/ws/sim")
 async def simulation_websocket(websocket: WebSocket):
     await websocket.accept()
@@ -57,6 +99,11 @@ async def simulation_websocket(websocket: WebSocket):
                 if cmd == "INJECT_GOAL":
                     prompt = str(payload.get("prompt", "")).strip()
                     await ENGINE.inject_goal(prompt)
+                elif cmd == "RUN_PRESET":
+                    preset_id = payload.get("preset_id")
+                    preset = get_preset_scenario(preset_id) if isinstance(preset_id, str) else None
+                    if preset is not None:
+                        await ENGINE.inject_goal(preset["prompt"], preset_id=preset["id"])
                 elif cmd == "SET_STATUS":
                     status = payload.get("status")
                     if status in ("RUNNING", "PAUSED"):

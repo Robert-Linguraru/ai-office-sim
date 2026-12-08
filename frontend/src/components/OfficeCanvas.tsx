@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as PIXI from "pixi.js";
 import { SimulationTicker } from "../engine/PixiTicker";
-import type { AgentState, SpeechBubble, WorldManifest } from "../types/sim";
+import type { AgentState, OfficeCanvasTask, SpeechBubble, WorldManifest } from "../types/sim";
 
 const TILE = 44;
 
 interface Props {
   world: WorldManifest;
   agents: AgentState[];
+  tasks?: OfficeCanvasTask[];
   bubbles?: SpeechBubble[];
   onSelectAgent?: (id: string) => void;
 }
@@ -25,10 +26,43 @@ function ledColorForStatus(status: string): number {
   }
 }
 
-export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Props) {
+function drawDashedConnection(
+  graphics: PIXI.Graphics,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  phase: number,
+  color: number,
+) {
+  graphics.clear();
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const length = Math.hypot(dx, dy);
+  if (length < 1) return;
+
+  const dashLength = 8;
+  const period = 16;
+  const offset = (phase * 2) % period;
+  graphics.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({
+    width: 5,
+    color,
+    alpha: 0.13,
+  });
+  for (let start = -offset; start < length; start += period) {
+    const segmentStart = Math.max(0, start);
+    const segmentEnd = Math.min(length, start + dashLength);
+    if (segmentEnd <= segmentStart) continue;
+    graphics
+      .moveTo(from.x + (dx / length) * segmentStart, from.y + (dy / length) * segmentStart)
+      .lineTo(from.x + (dx / length) * segmentEnd, from.y + (dy / length) * segmentEnd)
+      .stroke({ width: 2, color, alpha: 0.9 });
+  }
+}
+
+export function OfficeCanvas({ world, agents, tasks = [], bubbles = [], onSelectAgent }: Props) {
   const outerRef = useRef<HTMLDivElement | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const targetsRef = useRef<Record<string, AgentState>>({});
+  const tasksRef = useRef<OfficeCanvasTask[]>([]);
   const bubblesRef = useRef<Record<string, SpeechBubble>>({});
   const onSelectRef = useRef<((id: string) => void) | undefined>(onSelectAgent);
   const appRef = useRef<PIXI.Application | null>(null);
@@ -51,6 +85,10 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
     for (const a of agents) map[a.id] = a;
     targetsRef.current = map;
   }, [agents]);
+
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
 
   useEffect(() => {
     const map: Record<string, SpeechBubble> = {};
@@ -118,6 +156,7 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
     const tickerEngine = new SimulationTicker(0.35);
 
     const deskLeds: Record<string, PIXI.Graphics> = {};
+    const deskGlows: Record<string, PIXI.Graphics> = {};
     const spriteNodes: Record<
       string,
       {
@@ -129,6 +168,7 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
         bubbleText: PIXI.Text;
       }
     > = {};
+    const connectionLines: PIXI.Graphics[] = [];
 
     (async () => {
       const rect = outer.getBoundingClientRect();
@@ -231,10 +271,15 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
 
         const label = new PIXI.Text({
           text: z.name,
-          style: { fontSize: 11, fontWeight: "700", fill: 0x0f172a },
+          style: { fontSize: 14, fontWeight: "800", fill: 0x0f172a },
         });
-        label.x = zx + 10;
-        label.y = zy + 8;
+        const labelBg = new PIXI.Graphics();
+        labelBg.roundRect(zx + 7, zy + 6, Math.min(zw - 14, label.width + 16), 24, 6)
+          .fill({ color: 0xffffff, alpha: 0.88 })
+          .stroke({ width: 1.5, color: z.color, alpha: 0.95 });
+        label.x = zx + 15;
+        label.y = zy + 10;
+        viewport.addChild(labelBg);
         viewport.addChild(label);
       }
 
@@ -248,6 +293,14 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
           .fill({ color: a.color, alpha: 0.16 })
           .stroke({ width: 1, color: a.color, alpha: 0.45 });
         viewport.addChild(seat);
+
+        const glow = new PIXI.Graphics();
+        glow.roundRect(dx * TILE + 8, dy * TILE + 5, TILE - 16, 24, 7)
+          .fill({ color: 0x38bdf8, alpha: 0.16 })
+          .stroke({ width: 3, color: 0x38bdf8, alpha: 0.65 });
+        glow.visible = false;
+        viewport.addChild(glow);
+        deskGlows[a.id] = glow;
 
         const desk = new PIXI.Graphics();
         desk.roundRect(dx * TILE + 4, dy * TILE + 5, TILE - 8, TILE - 10, 6)
@@ -263,7 +316,7 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
 
         const tag = new PIXI.Text({
           text: a.desk_id,
-          style: { fontSize: 9, fontWeight: "700", fill: 0xffffff },
+          style: { fontSize: 10, fontWeight: "800", fill: 0xffffff, stroke: { color: 0x451a03, width: 2 } },
         });
         tag.x = dx * TILE + 12;
         tag.y = dy * TILE + 25;
@@ -283,7 +336,16 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
         viewport.addChild(hitArea);
       }
 
-      // 4. Role-Coded Agent Sprites + Status Badges + Speech Bubbles
+      // 4. Animated agent collaboration paths
+      const connectionLayer = new PIXI.Container();
+      for (let index = 0; index < 12; index += 1) {
+        const line = new PIXI.Graphics();
+        connectionLines.push(line);
+        connectionLayer.addChild(line);
+      }
+      viewport.addChild(connectionLayer);
+
+      // 5. Role-Coded Agent Sprites + Status Badges + Speech Bubbles
       const bubbleLayer = new PIXI.Container();
 
       for (const a of world.agents) {
@@ -299,16 +361,16 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
         body.addChild(inner);
 
         const badgeBg = new PIXI.Graphics();
-        badgeBg.roundRect(-22, -26, 44, 12, 4).fill(0x0f172a).stroke({ width: 1, color: a.color });
+        badgeBg.roundRect(-42, -29, 84, 16, 5).fill(0x020617).stroke({ width: 1.5, color: a.color });
         body.addChild(badgeBg);
 
         const badgeText = new PIXI.Text({
           text: "IDLE",
-          style: { fontSize: 7.5, fontWeight: "700", fill: 0xf8fafc },
+          style: { fontSize: 9, fontWeight: "800", fill: 0xffffff },
         });
         badgeText.anchor.set(0.5);
         badgeText.x = 0;
-        badgeText.y = -20;
+        badgeText.y = -21;
         body.addChild(badgeText);
 
         root.addChild(body);
@@ -331,7 +393,7 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
         const bubbleBg = new PIXI.Graphics();
         const bubbleText = new PIXI.Text({
           text: "",
-          style: { fontSize: 9.5, fontWeight: "600", fill: 0x0f172a },
+          style: { fontSize: 12, fontWeight: "700", fill: 0x0f172a },
         });
         bubbleText.anchor.set(0.5);
         bubbleBox.addChild(bubbleBg);
@@ -349,11 +411,12 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
       });
       resizeObserver.observe(outer);
 
-      // 5. 60 FPS Linear Interpolation & Animation Ticker
+      // 6. 60 FPS Linear Interpolation & Animation Ticker
       app.ticker.add((ticker) => {
         const phase = tickerEngine.advance(ticker.deltaTime);
         const targets = targetsRef.current;
         const activeBubbles = bubblesRef.current;
+        const liveAgents = Object.values(targets);
 
         for (const [id, node] of Object.entries(spriteNodes)) {
           const t = targets[id];
@@ -384,26 +447,75 @@ export function OfficeCanvas({ world, agents, bubbles = [], onSelectAgent }: Pro
           const led = deskLeds[id];
           if (led) {
             led.tint = ledColorForStatus(status);
+            led.alpha = status === "WORKING" ? 1 : 0.72;
+          }
+          const glow = deskGlows[id];
+          if (glow) {
+            glow.visible = status === "WORKING";
+            glow.alpha = 0.6 + (Math.sin(phase * 2.8) + 1) * 0.2;
           }
 
           const bubble = activeBubbles[id];
           if (bubble && bubble.text) {
             node.bubbleBox.visible = true;
             node.bubbleText.text = bubble.is_thought ? `💭 ${bubble.text}` : bubble.text;
-            const padX = 12;
-            const w = Math.max(60, node.bubbleText.width + padX);
-            const h = 18;
+            const padX = 18;
+            const w = Math.max(84, node.bubbleText.width + padX);
+            const h = 26;
             node.bubbleBg.clear();
             node.bubbleBg
               .roundRect(-w / 2, -h / 2, w, h, 6)
               .fill(bubble.is_thought ? 0xe0f2fe : 0xfef9c3)
-              .stroke({ width: 1.5, color: 0x0f172a });
+              .stroke({ width: 2, color: 0x0f172a });
             node.bubbleBox.x = Math.max(w / 2 + 6, Math.min(worldWidth - w / 2 - 6, node.root.x));
-            node.bubbleBox.y = Math.max(16, node.root.y - 38);
+            node.bubbleBox.y = Math.max(20, node.root.y - 44);
           } else {
             node.bubbleBox.visible = false;
           }
         }
+
+        const collaborations: Array<{ from: AgentState; to: AgentState; color: number }> = [];
+        for (const task of tasksRef.current) {
+          if (!task.assigned_agent_id) continue;
+          const builder = targets[task.assigned_agent_id];
+          if (!builder) continue;
+          if (task.status === "IN_REVIEW" && task.reviewer_agent_id) {
+            const reviewer = targets[task.reviewer_agent_id];
+            if (reviewer && !reviewer.is_offline) {
+              collaborations.push({ from: builder, to: reviewer, color: 0x22c55e });
+            }
+          } else if (task.status === "RELEASING" && task.deployment_agent_id) {
+            const deployer = targets[task.deployment_agent_id];
+            if (deployer && !deployer.is_offline) {
+              collaborations.push({ from: builder, to: deployer, color: 0xf472b6 });
+            }
+          } else if (task.status === "ASSIGNED" || task.status === "IN_PROGRESS") {
+            const reviewer = liveAgents
+              .filter((agent) => agent.role === "QA" && !agent.is_offline && agent.id !== builder.id)
+              .sort((left, right) => {
+                const leftDistance = Math.abs(left.x - builder.x) + Math.abs(left.y - builder.y);
+                const rightDistance = Math.abs(right.x - builder.x) + Math.abs(right.y - builder.y);
+                return leftDistance - rightDistance || left.id.localeCompare(right.id);
+              })[0];
+            if (reviewer) collaborations.push({ from: builder, to: reviewer, color: 0x38bdf8 });
+          }
+        }
+
+        connectionLines.forEach((line, index) => {
+          const collaboration = collaborations[index];
+          if (!collaboration) {
+            line.visible = false;
+            return;
+          }
+          line.visible = true;
+          drawDashedConnection(
+            line,
+            { x: (collaboration.from.x + 0.5) * TILE, y: (collaboration.from.y + 0.5) * TILE },
+            { x: (collaboration.to.x + 0.5) * TILE, y: (collaboration.to.y + 0.5) * TILE },
+            phase,
+            collaboration.color,
+          );
+        });
       });
 
       return () => {

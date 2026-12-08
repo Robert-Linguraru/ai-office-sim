@@ -9,6 +9,84 @@ export interface ZoneSpec {
 
 export type OrchestrationMode = "CENTRALIZED" | "PEER_AUCTION";
 
+export interface QueueWaitMetric {
+  total_wait_ticks: number;
+  queue_visits: number;
+  average_wait_ticks: number;
+}
+
+export interface AgentUtilizationMetric {
+  active_ticks: number;
+  utilization_percent: number;
+}
+
+export interface LLMUsageMetric {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  latency_seconds: number;
+  cost_usd: number;
+  tokens_estimated: boolean;
+  latency_estimated: boolean;
+  cost_estimated: boolean;
+}
+
+export interface ModeTelemetrySummary {
+  total_ticks: number;
+  duration_seconds: number;
+  simulated_seconds: number;
+  overall_utilization_percent: number;
+  agent_utilization: Record<string, AgentUtilizationMetric>;
+  queue_wait_by_zone: Record<string, QueueWaitMetric>;
+  average_queue_wait_ticks: number;
+  delegation_hops: number;
+  context_reassignments: number;
+  llm_usage: LLMUsageMetric;
+}
+
+export interface TelemetryRunSummary extends ModeTelemetrySummary {
+  run_id: string;
+  goal_prompt: string;
+  orchestration_mode: OrchestrationMode;
+  started_at: string;
+  finished_at: string | null;
+  status: "RUNNING" | "COMPLETED";
+  tick_rate_hz: number;
+  wall_duration_seconds: number;
+  average_speed_multiplier: number;
+  mode_metrics: Record<OrchestrationMode, ModeTelemetrySummary>;
+  persistence_status?: "persisted" | "failed";
+  persistence_error?: string;
+}
+
+export interface TelemetrySnapshot {
+  current_run: TelemetryRunSummary | null;
+  completed_runs: TelemetryRunSummary[];
+}
+
+export interface PresetScenario {
+  id: string;
+  label: string;
+  prompt: string;
+  description: string;
+}
+
+export interface ReplayIndexItem {
+  replay_id: string;
+  title: string;
+  goal_prompt: string;
+  created_at: string;
+  completed_at: string;
+  frame_count: number;
+  duration_ticks: number;
+  is_golden: boolean;
+  preset_id?: string | null;
+}
+
+export interface ReplayDocument extends ReplayIndexItem {
+  frames: SimulationSnapshot[];
+}
+
 export interface AgentState {
   id: string;
   name: string;
@@ -54,6 +132,11 @@ export interface TaskNode {
   priority?: number;
 }
 
+export type OfficeCanvasTask = Pick<
+  TaskNode,
+  "id" | "status" | "assigned_agent_id" | "reviewer_agent_id" | "deployment_agent_id"
+>;
+
 export interface ZoneQueueState {
   id: string;
   name: string;
@@ -82,6 +165,7 @@ export interface SimulationSnapshot {
   zones: ZoneQueueState[];
   orchestration_mode: OrchestrationMode;
   system_events: string[];
+  telemetry?: TelemetryRunSummary | null;
 }
 
 export interface SpeechBubble {
